@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#06171d">
+<title>Tilt scrub</title>
+<style>
+  :root{
+    --ink:#e9f7f8; --dim:#9db8bd; --line:rgba(233,247,248,.22);
+    --teal:#3ccfd0; --deep:#06171d; --panel:rgba(8,28,34,.55);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--deep);color:var(--ink);
+    font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;
+    overscroll-behavior:none;-webkit-user-select:none;user-select:none}
+  #stage{position:fixed;inset:0;touch-action:none}
+  #demo,#vid{position:absolute;inset:0;width:100%;height:100%;display:block}
+  #vid{object-fit:cover;background:#000;visibility:hidden}
+  body.has-video #vid{visibility:visible}
+  body.has-video #demo{visibility:hidden}
+
+  .top{position:fixed;left:0;right:0;top:0;padding:calc(14px + env(safe-area-inset-top,0px)) 16px 0;
+    display:flex;justify-content:space-between;gap:12px;pointer-events:none}
+  .chip{background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:7px 14px;
+    -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);pointer-events:auto}
+  .chip b{font-weight:600}
+
+  .dock{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));
+    background:var(--panel);border:1px solid var(--line);border-radius:22px;padding:14px 16px 12px;
+    -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}
+  .track{position:relative;height:30px;margin:0 2px 4px}
+  .rail{position:absolute;left:0;right:0;top:13px;height:4px;border-radius:4px;background:var(--line)}
+  .fill{position:absolute;left:0;top:13px;height:4px;border-radius:4px;background:var(--teal);width:50%}
+  .mid{position:absolute;left:50%;top:7px;width:2px;height:16px;background:var(--dim);opacity:.6;transform:translateX(-1px)}
+  .thumb{position:absolute;top:5px;width:20px;height:20px;border-radius:50%;background:#fff;
+    box-shadow:0 0 0 4px rgba(60,207,208,.35);transform:translateX(-10px);left:50%}
+  .needle{position:absolute;top:2px;width:2px;height:26px;background:var(--teal);opacity:.0;transform:translateX(-1px)}
+  body.live .needle{opacity:.9}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+  .time{color:var(--dim);font-variant-numeric:tabular-nums}
+  .btns{display:flex;gap:8px;flex-wrap:wrap}
+  button,label.btn{font:inherit;color:var(--ink);background:rgba(255,255,255,.08);border:1px solid var(--line);
+    border-radius:999px;padding:9px 16px;cursor:pointer;touch-action:manipulation}
+  button:active,label.btn:active{background:rgba(255,255,255,.18)}
+  button.primary{background:var(--teal);color:#042024;border-color:transparent;font-weight:600}
+  button:focus-visible,label.btn:focus-within,input:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+  input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+  .tune{display:grid;grid-template-columns:auto 1fr auto;gap:6px 12px;align-items:center;margin-top:12px;color:var(--dim)}
+  .tune output{min-width:3.6em;text-align:right;color:var(--ink);font-variant-numeric:tabular-nums}
+  input[type=range]{width:100%;accent-color:var(--teal)}
+  .hint{margin:10px 2px 0;color:var(--dim);font-size:13px}
+  [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main id="stage" aria-label="Scrubbing stage">
+  <canvas id="demo"></canvas>
+  <video id="vid" muted playsinline preload="auto"></video>
+</main>
+
+<div class="top">
+  <div class="chip" id="status" role="status">Starting…</div>
+  <div class="chip" id="srcname">Demo: sunrise</div>
+</div>
+
+<section class="dock" aria-label="Controls">
+  <div class="track" aria-hidden="true">
+    <div class="rail"></div><div class="fill" id="fill"></div><div class="mid"></div>
+    <div class="needle" id="needle"></div><div class="thumb" id="thumb"></div>
+  </div>
+  <div class="row">
+    <span class="time" id="time">0:00 / 0:00</span>
+    <div class="btns">
+      <button id="enable" class="primary" hidden>Enable tilt</button>
+      <button id="openb" class="primary" hidden>Open in browser</button>
+      <button id="flip" title="Swap left and right if the tilt feels backwards">Reverse</button>
+      <button id="recenter" title="Use the way you hold the phone right now as the middle">Set middle</button>
+      <button id="pick">Choose video</button><input id="file" type="file" accept="video/*,.mp4,.mov,.m4v,.webm" hidden>
+    </div>
+  </div>
+  <div class="tune">
+    <label for="range">Tilt for full sweep</label>
+    <input id="range" type="range" min="10" max="90" step="1" value="40">
+    <output id="rangeOut">40°</output>
+    <label for="smooth">Smoothness</label>
+    <input id="smooth" type="range" min="2" max="24" step="1" value="10">
+    <output id="smoothOut">10</output>
+  </div>
+  <p class="hint" id="hint">Hold the phone upright. Tilt right to play forward, tilt left to play backward. On a computer, move the mouse. If tilt does nothing, open this file straight in Chrome or Safari (a preview pane blocks sensors); dragging a finger always works. You can also drop a video onto the page.</p>
+</section>
+
+<script>
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var stage = $("stage"), canvas = $("demo"), ctx = canvas.getContext("2d"), vid = $("vid");
+  var statusEl = $("status"), srcName = $("srcname"), timeEl = $("time");
+  var fillEl = $("fill"), thumbEl = $("thumb"), needleEl = $("needle");
+  var enableBtn = $("enable"), hint = $("hint");
+  var rangeIn = $("range"), smoothIn = $("smooth");
+
+  function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
+
+  /* ---------- settings ---------- */
+  var rangeDeg = 40;     // total tilt (left edge to right edge) that sweeps the whole clip
+  var smoothK = 10;      // higher = follows the tilt faster, lower = floatier
+  rangeIn.addEventListener("input", function () { rangeDeg = +rangeIn.value; $("rangeOut").textContent = rangeDeg + "°"; });
+  smoothIn.addEventListener("input", function () { smoothK = +smoothIn.value; $("smoothOut").textContent = smoothK; });
+
+  /* ---------- tilt input ---------- */
+  var DOE = window.DeviceOrientationEvent;
+  var iosLike = !!(DOE && typeof DOE.requestPermission === "function");
+  var angle = 0, angleF = null, base = null;   // degrees, smoothed degrees, "middle" angle
+  var tiltNorm = 0;                            // -1 (full left) .. +1 (full right)
+  var sensing = false, listening = false, lastAngleScreen = -1;
+  var src = null, tiltSign = 1, oriFirst = null;   // which sensor is driving the tilt, direction, first gyro reading
+
+  function screenAngle() {
+    var a = (screen.orientation && typeof screen.orientation.angle === "number") ? screen.orientation.angle
+          : (typeof window.orientation === "number" ? window.orientation : 0);
+    return ((a % 360) + 360) % 360;
+  }
+  function feed(deg, scr) {
+    if (scr !== lastAngleScreen) { lastAngleScreen = scr; base = null; angleF = null; }
+    angleF = angleF === null ? deg : angleF + (deg - angleF) * 0.25;   // light de-jitter
+    if (base === null) base = angleF;
+    var d = angleF - base; if (d > 180) d -= 360; if (d < -180) d += 360;
+    tiltNorm = clamp(tiltSign * d / (rangeDeg / 2), -1, 1);
+    angle = angleF;
+    sensing = true;
+  }
+  var SRC_LABEL = { motion: "accelerometer", sensor: "accelerometer", orient: "gyro" };
+  function useSrc(x) { if (src !== x) { src = x; base = null; angleF = null; } }   // new source = new "middle"
+
+  // Roll angle from gravity alone (for devices with an accelerometer but no gyro).
+  // Dividing by the measured length of the vector means it doesn't matter whether the
+  // device reports m/s² or g, and a dead all-zero sensor is ignored instead of "working".
+  function feedAccel(x, y, z, from) {
+    var g = Math.sqrt(x * x + y * y + z * z);
+    if (!(g > 0.3)) return;
+    if (from === "sensor" && src === "motion") return;
+    var a = screenAngle();
+    var lat = a === 90 ? y : a === 270 ? -y : a === 180 ? x : -x;     // + = leaning right
+    useSrc(from);
+    feed(Math.asin(clamp(lat / g, -1, 1)) * 180 / Math.PI, a);
+  }
+  function onMotion(e) {                          // Android / desktop: accelerometer via devicemotion
+    if (iosLike) return;
+    var m = e.accelerationIncludingGravity;
+    if (!m || m.x == null || m.y == null) return;
+    feedAccel(m.x, m.y, m.z || 0, "motion");
+  }
+  function onOrientation(e) {                     // iPhones, and devices with a real gyro / fused sensor
+    if (e.beta == null && e.gamma == null) return;
+    var b = e.beta || 0, g = e.gamma || 0, a = screenAngle();
+    if (!iosLike) {
+      if (src === "motion" || src === "sensor") return;               // accelerometer readings win when they exist
+      if (src !== "orient") {                                          // some devices send a constant 0,0: trust it only once it moves
+        if (!oriFirst) { oriFirst = [b, g]; return; }
+        if (Math.abs(b - oriFirst[0]) + Math.abs(g - oriFirst[1]) < 2) return;
+      }
+    }
+    useSrc("orient");
+    feed(a === 90 ? b : a === 270 ? -b : a === 180 ? -g : g, a);
+  }
+  // Fallback when devicemotion stays silent: the Generic Sensor API (Chrome / Android).
+  function startSensorAPI() {
+    if (typeof window.Accelerometer !== "function") return;
+    try {
+      var sn = new window.Accelerometer({ frequency: 60 });
+      sn.addEventListener("reading", function () { feedAccel(sn.x, sn.y, sn.z, "sensor"); });
+      sn.addEventListener("error", function (ev) {
+        if (ev.error && ev.error.name === "NotAllowedError") statusEl.innerHTML = "<b>Motion sensors blocked</b> · allow them in site settings";
+      });
+      sn.start();
+    } catch (_) {}
+  }
+  // A preview pane or iframe can forbid motion sensors for the whole page, whatever the phone has.
+  function embeddedPreview() {
+    var pp = document.permissionsPolicy || document.featurePolicy;
+    try { if (pp && pp.allowsFeature && !pp.allowsFeature("accelerometer")) return true; } catch (_) {}
+    return window.self !== window.top;
+  }
+  var openB = $("openb");
+  openB.hidden = !embeddedPreview();               // only offered inside a preview
+  openB.addEventListener("click", function () {
+    var u = location.href, w = null;
+    if (/^https?:/i.test(u)) { try { w = window.open(u, "_blank"); } catch (_) {} }
+    if (w) return;
+    try { navigator.clipboard.writeText(u).catch(function () {}); } catch (_) {}
+    hint.textContent = "This preview has no web address that a browser can open. Download the file from the chat (the download button on its card), then open the downloaded file with Chrome or Safari from your Downloads or Files app.";
+    statusEl.innerHTML = "<b>Can't open from here</b> · download the file, then open it in your browser";
+  });
+  function listen() {
+    if (listening) return; listening = true;
+    window.addEventListener("devicemotion", onMotion);
+    window.addEventListener("deviceorientation", onOrientation);
+    if (!iosLike) setTimeout(function () { if (src === null) startSensorAPI(); }, 700);
+    setTimeout(function () {
+      if (!sensing) {
+        statusEl.innerHTML = embeddedPreview()
+          ? "<b>Preview blocks sensors</b> · open this file in Chrome or Safari · using finger"
+          : window.isSecureContext
+            ? "<b>No tilt data</b> · check “Motion sensors” in site settings · using finger"
+            : "<b>No tilt data</b> · sensors need https · using finger";
+      }
+    }, 3000);
+  }
+  function askPermission() {
+    if (iosLike) {
+      DOE.requestPermission().then(function (s) {
+        if (s === "granted") { enableBtn.hidden = true; listen(); }
+        else statusEl.innerHTML = "<b>Motion blocked</b> · allow it in Safari settings, then reload";
+      }).catch(function () { statusEl.textContent = "Couldn't get motion access"; });
+    } else { listen(); }
+  }
+  enableBtn.addEventListener("click", askPermission);
+  $("flip").addEventListener("click", function () { tiltSign = -tiltSign; });
+  $("recenter").addEventListener("click", function () { base = angleF; tiltNorm = 0; });
+  var touchy = ("ontouchstart" in window) || navigator.maxTouchPoints > 0;
+  if (DOE || window.DeviceMotionEvent) {
+    if (iosLike) { enableBtn.hidden = false; statusEl.textContent = "Tap “Enable tilt”"; }
+    else askPermission();
+  } else {
+    statusEl.innerHTML = "<b>No tilt sensor</b> · using mouse / finger";
+  }
+
+  /* ---------- pointer input (mouse anywhere on screen, or finger drag) ---------- */
+  var pointerNorm = 0, pointerAt = -1e9, dragging = false, dragX0 = 0, dragN0 = 0;
+  stage.addEventListener("pointermove", function (e) {
+    if (e.pointerType === "mouse") {
+      pointerNorm = clamp((e.clientX / innerWidth - 0.5) * 2, -1, 1); pointerAt = performance.now();
+    } else if (dragging) {
+      pointerNorm = clamp(dragN0 + (e.clientX - dragX0) / (innerWidth * 0.5), -1, 1); pointerAt = performance.now();
+    }
+  });
+  stage.addEventListener("pointerdown", function (e) {
+    if (e.pointerType === "mouse") return;
+    dragging = true; dragX0 = e.clientX; dragN0 = (sensing && performance.now() - pointerAt > 1500) ? tiltNorm : pointerNorm;
+    pointerAt = performance.now(); try { stage.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+  function endDrag() { dragging = false; }
+  window.addEventListener("pointerup", endDrag); window.addEventListener("pointercancel", endDrag);
+
+  /* ---------- video ---------- */
+  var hasVideo = false, vidReady = false, dur = 0, objectUrl = null;
+  function loadFile(f) {
+    if (!f) return;
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    objectUrl = URL.createObjectURL(f);
+    vidReady = false; dur = 0; hasVideo = true; document.body.classList.add("has-video");
+    srcName.textContent = f.name.length > 26 ? f.name.slice(0, 23) + "…" : f.name;
+    vid.src = objectUrl; vid.load();
+  }
+  $("pick").addEventListener("click", function () { $("file").click(); });
+  $("file").addEventListener("change", function (e) { loadFile(e.target.files && e.target.files[0]); e.target.value = ""; });
+  window.addEventListener("dragover", function (e) { e.preventDefault(); });
+  window.addEventListener("drop", function (e) {
+    e.preventDefault();
+    var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f && (/^video\//.test(f.type) || /\.(mp4|mov|m4v|webm)$/i.test(f.name))) loadFile(f);
+  });
+  vid.addEventListener("loadedmetadata", function () {
+    if (vid.duration === Infinity) {              // some recordings (webm) don't state their length: make the browser work it out
+      vid.currentTime = 1e101;
+      vid.addEventListener("timeupdate", function fix() {
+        vid.removeEventListener("timeupdate", fix);
+        dur = isFinite(vid.duration) ? vid.duration : 0; vid.currentTime = 0;
+      });
+    } else dur = vid.duration || 0;
+  });
+  vid.addEventListener("loadeddata", function () {
+    vidReady = true;
+    // paint the first frame on browsers that wait for a play() before showing anything
+    var p = vid.play(); if (p && p.then) p.then(function () { vid.pause(); }).catch(function () {});
+  });
+  vid.addEventListener("error", function () {
+    hasVideo = false; vidReady = false; document.body.classList.remove("has-video");
+    srcName.textContent = "Demo: sunrise"; hint.textContent = "That video couldn't be opened. Try an MP4 (H.264).";
+  });
+
+  /* ---------- built-in demo scene, drawn from position p (0..1) ---------- */
+  function mix(a, b, t) { return a + (b - a) * t; }
+  function col(c1, c2, t) { return "rgb(" + Math.round(mix(c1[0], c2[0], t)) + "," + Math.round(mix(c1[1], c2[1], t)) + "," + Math.round(mix(c1[2], c2[2], t)) + ")"; }
+  function drawDemo(w, h, p) {
+    var night = [5, 18, 36], dawn = [255, 150, 90], day = [70, 180, 215], dayLow = [250, 232, 190];
+    var top, low;
+    if (p < 0.4) { var t = p / 0.4; top = col(night, [60, 70, 130], t); low = col([14, 36, 60], dawn, t); }
+    else { var t2 = (p - 0.4) / 0.6; top = col([60, 70, 130], day, t2); low = col(dawn, dayLow, t2); }
+    var g = ctx.createLinearGradient(0, 0, 0, h * 0.8); g.addColorStop(0, top); g.addColorStop(1, low);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+    // stars fade out as the sun comes up
+    var sa = clamp(1 - p * 3, 0, 1);
+    if (sa > 0) { ctx.fillStyle = "rgba(255,255,255," + sa * 0.9 + ")";
+      for (var i = 0; i < 70; i++) { var sx = (Math.sin(i * 91.7) * 0.5 + 0.5) * w, sy = (Math.sin(i * 37.3) * 0.5 + 0.5) * h * 0.55; ctx.fillRect(sx, sy, 2, 2); } }
+    // sun follows an arc as p goes 0 -> 1
+    var sx2 = w * (0.12 + 0.76 * p), sy2 = h * (0.78 - 0.5 * Math.sin(Math.PI * clamp(p * 1.05, 0, 1)));
+    var R = Math.min(w, h) * 0.09;
+    var glow = ctx.createRadialGradient(sx2, sy2, R * 0.3, sx2, sy2, R * 5);
+    glow.addColorStop(0, "rgba(255,230,170,.85)"); glow.addColorStop(1, "rgba(255,200,120,0)");
+    ctx.fillStyle = glow; ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = "#fff3cf"; ctx.beginPath(); ctx.arc(sx2, sy2, R, 0, 7); ctx.fill();
+    // drifting clouds
+    ctx.fillStyle = "rgba(255,255,255," + mix(0.10, 0.6, p) + ")";
+    for (var c = 0; c < 5; c++) { var cx = ((c * 0.27 + p * (0.5 + c * 0.12)) % 1.3 - 0.15) * w, cy = h * (0.14 + c * 0.07), cw = w * (0.18 + c * 0.03);
+      ctx.beginPath(); ctx.ellipse(cx, cy, cw, cw * 0.16, 0, 0, 7); ctx.fill(); }
+    // three hill layers, each shifts a different amount (parallax) as p changes
+    var layers = [[0.62, 0.060, 0.9, [40, 90, 120]], [0.72, 0.085, 1.5, [22, 62, 84]], [0.84, 0.110, 2.4, [9, 33, 46]]];
+    for (var k = 0; k < layers.length; k++) {
+      var L = layers[k], base = h * L[0], amp = h * L[1], shift = (p - 0.5) * w * 0.35 * L[2];
+      var dark = mix(1, 0.55, 1 - Math.sin(Math.PI * clamp(p, 0, 1)));          // hills dim at the dark ends
+      ctx.fillStyle = "rgb(" + Math.round(L[3][0] * dark) + "," + Math.round(L[3][1] * dark) + "," + Math.round(L[3][2] * dark) + ")";
+      ctx.beginPath(); ctx.moveTo(0, h);
+      for (var x = 0; x <= w; x += 8) ctx.lineTo(x, base + Math.sin((x - shift) / w * (3.2 + k * 1.3) + k) * amp + Math.sin((x - shift) / w * 9 + k * 2) * amp * 0.25);
+      ctx.lineTo(w, h); ctx.closePath(); ctx.fill();
+    }
+  }
+  function resize() {
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.round(innerWidth * dpr); canvas.height = Math.round(innerHeight * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener("resize", resize); resize();
+
+  /* ---------- the loop: pick the target, ease toward it, show that moment ---------- */
+  var pos = 0.5, last = 0, lastMsg = "";
+  function fmt(s) { s = Math.max(0, s || 0); var m = Math.floor(s / 60), r = Math.floor(s % 60); return m + ":" + (r < 10 ? "0" : "") + r; }
+  function frame(t) {
+    requestAnimationFrame(frame);
+    var dt = Math.min(0.05, (t - last) / 1000 || 0.016); last = t;
+    var usingPointer = (t - pointerAt) < 1500;
+    var input = usingPointer ? pointerNorm : (sensing ? tiltNorm : 0);
+    var target = 0.5 + input * 0.5;                              // level = middle of the clip
+    pos += (target - pos) * (1 - Math.exp(-dt * smoothK));       // glide, so quick swings feel fluid
+    document.body.classList.toggle("live", usingPointer || sensing);
+
+    if (hasVideo && vidReady && dur > 0) {
+      var want = pos * dur;
+      if (!vid.seeking && Math.abs(vid.currentTime - want) > 0.02) {
+        if (vid.fastSeek && dur > 20) vid.fastSeek(want); else vid.currentTime = want;
+      }
+      timeEl.textContent = fmt(vid.currentTime) + " / " + fmt(dur);
+    } else {
+      drawDemo(innerWidth, innerHeight, pos);
+      timeEl.textContent = Math.round(pos * 100) + "% of the demo";
+    }
+    fillEl.style.width = (pos * 100) + "%"; thumbEl.style.left = (pos * 100) + "%";
+    needleEl.style.left = (target * 100) + "%";
+    var msg = null;
+    if (sensing && !usingPointer) { var dd = angle - (base || 0); msg = "<b>Tilt on</b> (" + (SRC_LABEL[src] || "sensor") + ") · " + (dd >= 0 ? "+" : "") + dd.toFixed(0) + "°"; }
+    else if (usingPointer) msg = "<b>Pointer</b> · " + Math.round(pos * 100) + "%";
+    if (msg !== null && msg !== lastMsg) { statusEl.innerHTML = msg; lastMsg = msg; }
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
